@@ -8,6 +8,7 @@ from typing import List, Optional, Tuple
 # Optional deps
 try:
     from opencc import OpenCC
+
     _cc = OpenCC("s2t")  # Simplified -> Traditional
 except Exception:
     _cc = None
@@ -31,6 +32,7 @@ class SrtBlock:
 # ---------------------------
 TIME_RE = re.compile(r"(\d{2}:\d{2}:\d{2},\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2},\d{3})")
 
+
 def read_srt(path: str) -> List[SrtBlock]:
     with open(path, "r", encoding="utf-8") as f:
         raw = f.read().strip()
@@ -50,6 +52,7 @@ def read_srt(path: str) -> List[SrtBlock]:
         blocks.append(SrtBlock(idx=idx, start=start, end=end, text=text))
     return blocks
 
+
 def write_srt(path: str, blocks: List[SrtBlock]) -> None:
     with open(path, "w", encoding="utf-8") as f:
         for b in blocks:
@@ -63,10 +66,20 @@ def write_srt(path: str, blocks: List[SrtBlock]) -> None:
 # ---------------------------
 PUNCT_RE = re.compile(r"[，,。．\.！!？?\:：;；、（）\(\)「」『』“”\"'\-\—\s]+")
 
+
 def to_traditional(s: str) -> str:
     if _cc:
         return _cc.convert(s)
     return s
+
+
+def to_traditional_strict(s: str) -> str:
+    if _cc is None:
+        raise RuntimeError(
+            "opencc is required to guarantee Traditional Chinese output. Please install opencc."
+        )
+    return _cc.convert(s)
+
 
 def normalize_for_match(s: str) -> str:
     """
@@ -79,6 +92,7 @@ def normalize_for_match(s: str) -> str:
     s = s.lower()
     s = PUNCT_RE.sub("", s)
     return s
+
 
 def apply_aliases(s: str, aliases: List[Tuple[str, str]]) -> str:
     """
@@ -101,7 +115,9 @@ def similarity(a: str, b: str) -> float:
         return fuzz_ratio(a, b) / 100.0
     # fallback: simple difflib
     import difflib
+
     return difflib.SequenceMatcher(None, a, b).ratio()
+
 
 def find_best_span(
     transcript_raw: str,
@@ -143,7 +159,10 @@ def find_best_span(
 
     return best
 
-def norm_index_to_raw_span(transcript_raw: str, transcript_norm: str, s_norm: int, e_norm: int) -> Tuple[int, int]:
+
+def norm_index_to_raw_span(
+    transcript_raw: str, transcript_norm: str, s_norm: int, e_norm: int
+) -> Tuple[int, int]:
     """
     Map normalized indices back to raw transcript span (approx).
     We do a greedy scan aligning normalized chars to raw chars.
@@ -172,15 +191,22 @@ def norm_index_to_raw_span(transcript_raw: str, transcript_norm: str, s_norm: in
             last = mapping[i]
 
     rs = mapping[min(s_norm, len(transcript_norm))]
-    re_ = mapping[min(e_norm - 1, len(transcript_norm)-1)] + 1
+    re_ = mapping[min(e_norm - 1, len(transcript_norm) - 1)] + 1
     rs = max(0, min(rs, len(transcript_raw)))
     re_ = max(rs, min(re_, len(transcript_raw)))
     return rs, re_
+
 
 def clean_span_text(span: str) -> str:
     # tidy whitespace
     span = re.sub(r"\s+", " ", span).strip()
     return span
+
+
+def normalize_generated_subtitle_text(s: str) -> str:
+    # Generated subtitles may be simplified; normalize to traditional first.
+    return to_traditional_strict(s)
+
 
 def align_srt_text_to_transcript(
     blocks: List[SrtBlock],
@@ -204,7 +230,7 @@ def align_srt_text_to_transcript(
     out = []
 
     for b in blocks:
-        stt_raw = b.text.strip()
+        stt_raw = normalize_generated_subtitle_text(b.text.strip())
         stt_raw = apply_aliases(stt_raw, aliases)
         stt_norm = normalize_for_match(stt_raw)
 
@@ -218,13 +244,17 @@ def align_srt_text_to_transcript(
         )
 
         if score < min_accept_score:
-            # If too low, keep original text but still move cursor a bit
-            out.append(SrtBlock(b.idx, b.start, b.end, b.text))
-            cursor_norm = min(len(transcript_norm), cursor_norm + max(5, len(stt_norm)//2))
+            # If too low, keep generated subtitle text (after s2t conversion).
+            out.append(SrtBlock(b.idx, b.start, b.end, to_traditional_strict(stt_raw)))
+            cursor_norm = min(
+                len(transcript_norm), cursor_norm + max(5, len(stt_norm) // 2)
+            )
             continue
 
-        rs, re_ = norm_index_to_raw_span(transcript_raw, transcript_norm, s_norm, e_norm)
-        replaced = clean_span_text(transcript_raw[rs:re_])
+        rs, re_ = norm_index_to_raw_span(
+            transcript_raw, transcript_norm, s_norm, e_norm
+        )
+        replaced = to_traditional_strict(clean_span_text(transcript_raw[rs:re_]))
 
         out.append(SrtBlock(b.idx, b.start, b.end, replaced))
 
@@ -246,8 +276,9 @@ def align(srt_in: str, transcript_in: str, srt_out: str) -> None:
     # 你可以在這裡加「專名校正」：把 STT 常錯的詞替換成你想比對的形式
     # 左邊是 regex pattern，右邊是 replacement（建議用繁體）
     aliases = [
-        (r"昆智晨", "kun-chih chen"),          # 讓它更容易在原稿裡找到 Kun-Chih Chen
-        (r"扬名交通大学", "陽明交通大學"),      # 常見錯字
+        (r"昆智晨", "kun-chih chen"),
+        (r"扬名交通大学", "陽明交通大學"),
+        (r"揚名交通大學", "陽明交通大學"),
     ]
 
     aligned = align_srt_text_to_transcript(
@@ -260,12 +291,14 @@ def align(srt_in: str, transcript_in: str, srt_out: str) -> None:
     write_srt(srt_out, aligned)
     print(f"Done. Wrote: {srt_out}")
 
+
 def main():
     srt_in_dir = "subtitle/marin"
     transcript_in_dir = "temp_wavs_txts"
     srt_out_dir = "subtitle/marin_aligned"
 
     import os
+
     os.makedirs(srt_out_dir, exist_ok=True)
 
     # walk through srt_in_dir
@@ -281,6 +314,7 @@ def main():
             continue
 
         align(srt_in, transcript_in, srt_out)
+
 
 if __name__ == "__main__":
     main()
